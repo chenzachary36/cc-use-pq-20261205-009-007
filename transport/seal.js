@@ -69,9 +69,11 @@ export function authenticateEnvelope(context, raw, side = 'receiver') {
   return { header, packet: raw, route, nonce, encrypted, tag, fingerprint: digest(raw) };
 }
 
-export function enforceArrival(item, now) {
-  boundedTime(now, 'arrival time');
-  requireThat(item.header.issuedAt <= now + item.route.futureSkewMs,
+// arrivedHi is the upper bound of the arrival time range supported by the
+// receiving station's time evidence (the point time for a trusted clock).
+export function enforceArrival(item, arrivedHi) {
+  boundedTime(arrivedHi, 'arrival time');
+  requireThat(item.header.issuedAt <= arrivedHi + item.route.futureSkewMs,
     'future-envelope', 'Envelope is too far ahead of the receiving clock');
 }
 

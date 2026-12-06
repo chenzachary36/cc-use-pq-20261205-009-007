@@ -2,6 +2,7 @@ import { allowed, disposition } from '../contract/notice.js';
 import { digest, GENESIS, parse, requireThat, serialize } from '../contract/value.js';
 import { authenticateConfirmation, bindConfirmation } from '../transport/confirm.js';
 import { authenticateEnvelope, enforceArrival, unsealNotice } from '../transport/seal.js';
+import { authenticateTimeProof } from '../transport/timeproof.js';
 import { readyNotice } from './register.js';
 
 const PAGE = 64;
@@ -67,8 +68,10 @@ export function reconcileSender(q, context, route, stored) {
   return { route: route.name, committedPositions: sequence, confirmed, confirmedThrough: contiguous };
 }
 
-function replayNotice(context, item, now, latest) {
-  const admitted = readyNotice(context, item, now);
+function replayNotice(context, item, decidedAt, latest) {
+  // A terminal receipt was only issued with the expiry settled on one side, so
+  // replaying at the decision lower bound reproduces the original outcome.
+  const admitted = readyNotice(context, item, { lo: decidedAt, hi: decidedAt });
   if (!admitted.entry) return admitted;
   const { entry } = admitted;
   const decision = disposition(latest.get(entry.reference), entry);
@@ -93,7 +96,7 @@ function checkReceiveRow(q, context, route, row, chain, latest) {
   const item = authenticateStored(context, route, row, 'receiver');
   requireThat(item.header.previous === chain && row.previous === chain,
     'ledger-chain', 'Processed envelope does not extend the receiver chain');
-  enforceArrival(item, row.arrived_at);
+  enforceArrival(item, row.arrived_hi);
   requireDispatchEvent(q, route, row, 'received', row.arrived_at);
   const receipt = authenticateConfirmation(context, parse(row.receipt, 'stored receipt', RECEIPT_SIZE), 'receiver');
   bindConfirmation(receipt, item.header, item.fingerprint, row.decided_at);
@@ -129,10 +132,30 @@ export function reconcileReceiver(q, context, route, stored) {
   const pending = q.all('SELECT * FROM inbound WHERE route=? AND outcome IS NULL ORDER BY seq', route.name);
   for (const row of pending) {
     const item = authenticateStored(context, route, row, 'receiver');
-    enforceArrival(item, row.arrived_at);
-    requireThat(row.previous === item.header.previous && row.seq > sequence + 1 && row.seq <= sequence + route.maxGap + 1,
+    enforceArrival(item, row.arrived_hi);
+    requireThat(row.previous === item.header.previous && row.seq >= sequence + 1 && row.seq <= sequence + route.maxGap + 1,
       'ledger-pending', 'Buffered envelope no longer fits the recorded receive gap');
     requireDispatchEvent(q, route, row, 'received', row.arrived_at);
   }
   return { route: route.name, committedPositions: sequence, pending: pending.length, openNotices: latest.size };
+}
+
+export function reconcileTimeProofs(q, context) {
+  const rows = q.all('SELECT * FROM time_proofs ORDER BY position');
+  let floor = 0;
+  for (const [index, row] of rows.entries()) {
+    requireThat(row.position === index + 1, 'ledger-timeproof', 'Time proof positions are not contiguous');
+    const proof = authenticateTimeProof(context, parse(row.document, 'stored time proof', 4096));
+    requireThat(proof.fingerprint === row.digest && proof.body.authority === row.authority &&
+      proof.body.station === row.station && proof.body.notBefore === row.not_before && proof.body.notAfter === row.not_after,
+      'ledger-timeproof', 'Stored time proof differs from its authenticated record');
+    requireThat(row.not_after >= floor, 'ledger-timeproof', 'Time proof conflicts with the established time floor');
+    floor = Math.max(floor, row.not_before);
+    const event = q.get("SELECT count(*) AS count FROM audit WHERE event='time-proof' AND envelope=? AND evidence=?",
+      row.digest, row.authority);
+    requireThat(event.count === 1, 'ledger-event', `Time proof ${row.position} is missing its registration evidence`);
+  }
+  const clock = q.get('SELECT write_clock FROM identity WHERE singleton=1').write_clock;
+  requireThat(clock >= floor, 'ledger-timeproof', 'Station clock regressed below the proven time floor');
+  return { proofs: rows.length, provenFloor: rows.length > 0 ? floor : null };
 }

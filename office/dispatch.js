@@ -24,7 +24,7 @@ export function issue(db, context, raw, now) {
   const entry = notice(raw.entry);
   const fingerprint = digest(entry);
   const ttl = int(raw.lifetime ?? route.lifetimeMs, 'requested lifetime', 1, route.lifetimeMs);
-  return db.write(now, q => {
+  return db.write(now, (q, at) => {
     const prior = q.get('SELECT * FROM outgoing WHERE route=? AND operation=?', route.name, operation);
     if (prior) {
       requireThat(prior.entry_digest === fingerprint && prior.expires_at - prior.sent_at === ttl,
@@ -37,12 +37,12 @@ export function issue(db, context, raw, now) {
       'Unconfirmed sequence window is full');
     const sequence = state.head_seq + 1;
     const envelope = makeEnvelope(context, route, entry, {
-      sequence, previous: state.head_digest, issuedAt: now, expiresAt: now + ttl,
+      sequence, previous: state.head_digest, issuedAt: at, expiresAt: at + ttl,
     });
     q.run('INSERT INTO outgoing VALUES (?,?,?,?,?,?,?,?)', route.name, sequence, envelope.fingerprint,
-      fingerprint, serialize(envelope.packet), now, now + ttl, operation);
+      fingerprint, serialize(envelope.packet), at, at + ttl, operation);
     stepRoute(q, route, state, { sequence, digest: envelope.fingerprint });
-    record(q, now, route, 'queued', sequence, envelope.fingerprint);
+    record(q, at, route, 'queued', sequence, envelope.fingerprint);
     return { route: route.name, sequence, digest: envelope.fingerprint, duplicate: false };
   });
 }
@@ -93,8 +93,8 @@ function moveConfirmed(q, route) {
 
 export function importConfirmations(db, context, raw, now) {
   const items = readBundle(context, raw, 'confirmations', authenticateConfirmation, item => item.body);
-  return db.write(now, q => {
-    const receipts = items.map(item => recognize(q, context, item, now));
+  return db.write(now, (q, at) => {
+    const receipts = items.map(item => recognize(q, context, item, at));
     const routes = new Map(items.map(({ route }) => [route.name, route]));
     const confirmed = [...routes.values()].map(route => ({ route: route.name, through: moveConfirmed(q, route) }));
     return { receipts, confirmed };
@@ -113,7 +113,8 @@ export function dispatchStatus(q, context, route, rawSequence) {
     bindConfirmation(proof, item.header, item.fingerprint, row.learned_at);
     requireThat(row.digest === proof.fingerprint && row.outcome === proof.body.outcome,
       'outbox-integrity', 'Stored confirmation no longer matches the recorded receipt');
-    confirmed = { digest: proof.fingerprint, outcome: proof.body.outcome, decidedAt: proof.body.decidedAt };
+    confirmed = { digest: proof.fingerprint, outcome: proof.body.outcome,
+      decidedAt: proof.body.decidedAt, decidedHi: proof.body.decidedHi };
   }
   return { route: route.name, sequence: seq, digest: item.fingerprint,
     issuedAt: item.header.issuedAt, expiresAt: item.header.expiresAt, confirmed };

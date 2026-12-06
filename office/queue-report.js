@@ -1,6 +1,7 @@
 import { routeFor } from '../contract/directory.js';
 import { boundedTime, int, requireThat } from '../contract/value.js';
 import { routeState } from '../storage/database.js';
+import { provenFloor } from './timekeep.js';
 
 const PAGE_LIMIT = 128;
 
@@ -44,27 +45,29 @@ function describe(row, now) {
   };
 }
 
-export function inspectDispatchQueue(db, context, routeName, after, limit, now) {
+export function inspectDispatchQueue(db, context, routeName, after, limit, now, untrusted = false) {
   const route = routeFor(context, routeName, 'sender');
   int(after, 'queue cursor');
   int(limit, 'queue page size', 1, PAGE_LIMIT);
-  boundedTime(now, 'queue query time');
+  if (!untrusted) boundedTime(now, 'queue query time');
   return db.read(q => {
     const clock = q.get('SELECT write_clock FROM identity WHERE singleton=1').write_clock;
-    requireThat(now >= clock, 'clock-regressed', 'Queue query time is behind the recorded station time');
+    // An untrusted-clock station reports against its proven time floor instead.
+    const at = untrusted ? provenFloor(q) : now;
+    requireThat(at >= clock, 'clock-regressed', 'Queue query time is behind the recorded station time');
     const state = routeState(q, route);
-    const counts = summary(q, route, now);
+    const counts = summary(q, route, at);
     const rows = selected(q, route, after, limit + 1);
     const hasMore = rows.length > limit;
     if (hasMore) rows.pop();
     return {
       route: route.name,
-      at: now,
+      at,
       sentThrough: state.head_seq,
       confirmedThrough: state.confirmed_seq,
       availableSlots: route.maxOpen - (state.head_seq - state.confirmed_seq),
       ...counts,
-      positions: rows.map(row => describe(row, now)),
+      positions: rows.map(row => describe(row, at)),
       next: rows.at(-1)?.seq ?? after,
       hasMore,
     };

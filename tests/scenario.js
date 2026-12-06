@@ -10,7 +10,7 @@ export const ROUTE = 'village-to-office';
 export const SECOND = 'village-to-review';
 export const NOW = 1_800_000_000_000;
 
-export function scenario(test, overrides = {}) {
+export function scenario(test, overrides = {}, extras = {}) {
   const folder = mkdtempSync(join(tmpdir(), 'visit-exchange-test-'));
   const names = ['village', 'office', 'review'];
   const pairs = Object.fromEntries(names.map(name => [name, generateKeyPairSync('ed25519')]));
@@ -22,6 +22,7 @@ export function scenario(test, overrides = {}) {
   const document = {
     version: 1, network: 'sample-territory', routes,
     stations: names.map(name => ({ name, publicKey: pairs[name].publicKey.export({ format: 'der', type: 'spki' }).toString('base64url') })),
+    ...(extras.timeAuthorities ? { timeAuthorities: extras.timeAuthorities } : {}),
   };
   const credentials = Object.fromEntries(names.map(name => [name, {
     station: name,
@@ -33,9 +34,9 @@ export function scenario(test, overrides = {}) {
   let time = NOW;
   const clock = () => time;
   const paths = Object.fromEntries(names.map(name => [name, join(folder, name + '.db')]));
-  const open = name => {
+  const open = (name, options = {}) => {
     if (opened.has(name)) return opened.get(name);
-    const api = station(paths[name], document, credentials[name], clock);
+    const api = station(paths[name], document, credentials[name], options.clock ?? clock, options);
     opened.set(name, api);
     return api;
   };

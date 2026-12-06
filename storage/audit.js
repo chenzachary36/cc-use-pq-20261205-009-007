@@ -11,7 +11,7 @@ function eventDigest(row) {
 export function record(q, at, route, event, seq, envelope, options = {}) {
   const tail = q.get('SELECT number,digest FROM audit ORDER BY number DESC LIMIT 1');
   const row = {
-    number: (tail?.number ?? 0) + 1, at, route: route.name, event, seq, envelope,
+    number: (tail?.number ?? 0) + 1, at, route: route === null ? null : route.name, event, seq, envelope,
     evidence: options.evidence ?? null, outcome: options.outcome ?? null, previous: tail?.digest ?? GENESIS,
   };
   q.run('INSERT INTO audit VALUES (?,?,?,?,?,?,?,?,?,?)', row.number, row.at, row.route, row.event, row.seq,
@@ -77,6 +77,11 @@ function checkReference(q, row) {
       const settled = q.get('SELECT digest, receipt_digest, decided_at, outcome FROM inbound WHERE route=? AND seq=?', row.route, row.seq);
       return settled?.digest === row.envelope && settled.receipt_digest === row.evidence &&
         settled.decided_at === row.at && settled.outcome === row.outcome;
+    }
+    case 'time-proof': {
+      const proof = q.get('SELECT authority, not_before, not_after FROM time_proofs WHERE digest=?', row.envelope);
+      return row.route === null && row.seq === null && row.outcome === null &&
+        proof?.authority === row.evidence && proof.not_before <= row.at && row.at <= proof.not_after;
     }
     default:
       return false;

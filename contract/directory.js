@@ -51,19 +51,31 @@ function link(raw, peers) {
 }
 
 export function directory(raw) {
-  shape(raw, ['version', 'network', 'stations', 'routes'], 'office directory');
+  const hasTimeAuthorities = raw !== null && typeof raw === 'object' && Object.hasOwn(raw, 'timeAuthorities');
+  const fields = ['version', 'network', 'stations', 'routes'];
+  if (hasTimeAuthorities) fields.push('timeAuthorities');
+  shape(raw, fields, 'office directory');
   choose(raw.version, [1], 'directory version');
   const network = identifier(raw.network, 'network');
   const stations = unique(list(raw.stations, 'stations', 2, 128).map(peer), item => item.name, 'station names');
   unique(stations, item => item.publicKey, 'station public keys');
   const peers = new Map(stations.map(item => [item.name, item]));
   const routes = unique(list(raw.routes, 'routes', 1, 128).map(value => link(value, peers)), item => item.name, 'route names');
+  const timeAuthorities = hasTimeAuthorities
+    ? unique(list(raw.timeAuthorities, 'time authorities', 1, stations.length).map(name => {
+      const authority = identifier(name, 'time authority');
+      requireThat(peers.has(authority), 'invalid-station', 'Time authority is not a directory station');
+      return authority;
+    }), value => value, 'time authorities').sort()
+    : [];
   const document = {
     version: 1, network,
     stations: stations.map(({ name, publicKey }) => ({ name, publicKey })).sort(byName),
     routes: routes.sort(byName),
+    ...(hasTimeAuthorities ? { timeAuthorities } : {}),
   };
-  return { document, checksum: digest(document), peers, routes: new Map(routes.map(entry => [entry.name, entry])) };
+  return { document, checksum: digest(document), peers,
+    routes: new Map(routes.map(entry => [entry.name, entry])), timeAuthorities: new Set(timeAuthorities) };
 }
 
 function byName(a, b) {

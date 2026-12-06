@@ -4,7 +4,7 @@ import { auditPage, verifyAuditLedger } from '../storage/audit.js';
 import { routeState } from '../storage/database.js';
 import { dispatchStatus } from './dispatch.js';
 import { intakeStatus } from './intake.js';
-import { reconcileReceiver, reconcileSender } from './reconcile.js';
+import { reconcileReceiver, reconcileSender, reconcileTimeProofs } from './reconcile.js';
 
 function senderView(q, route, state) {
   const tail = q.get('SELECT seq,digest FROM outgoing WHERE route=? ORDER BY seq DESC LIMIT 1', route.name);
@@ -31,9 +31,10 @@ function receiverView(q, route, state) {
   requireThat(completed === state.head_seq && (tail?.seq ?? 0) === state.head_seq &&
     (tail?.digest ?? GENESIS) === state.head_digest, 'inbox-integrity', 'Receive frontier differs from the decided history');
   const waiting = q.all('SELECT seq AS sequence,digest FROM inbound WHERE route=? AND outcome IS NULL ORDER BY seq', route.name);
-  requireThat(waiting.every(item => item.sequence > state.head_seq + 1 && item.sequence - state.head_seq <= route.maxGap + 1),
+  requireThat(waiting.every(item => item.sequence >= state.head_seq + 1 && item.sequence - state.head_seq <= route.maxGap + 1),
     'inbox-integrity', 'Pending positions do not fit the receive window');
-  return { processedThrough: state.head_seq, head: state.head_digest, waiting, outcomes };
+  return { processedThrough: state.head_seq, head: state.head_digest,
+    waiting: waiting.map(item => ({ ...item, awaitingTimeEvidence: item.sequence === state.head_seq + 1 })), outcomes };
 }
 
 export function inspectRoute(db, context, rawName) {
@@ -60,6 +61,7 @@ export function localAudit(db, context, rawName, after, limit) {
 export function verifyLedger(db, context, evidenceAnchor) {
   return db.read(q => {
     const audit = verifyAuditLedger(q, evidenceAnchor);
+    const timeEvidence = reconcileTimeProofs(q, context);
     const localRoutes = [...context.trusted.routes.values()]
       .filter(route => [route.sender, route.receiver].includes(context.local.name));
     const totals = [];
@@ -73,6 +75,6 @@ export function verifyLedger(db, context, evidenceAnchor) {
         totals.push(reconcileReceiver(q, context, route, state));
       }
     }
-    return { station: context.local.name, audit, totals };
+    return { station: context.local.name, audit, timeEvidence, totals };
   });
 }

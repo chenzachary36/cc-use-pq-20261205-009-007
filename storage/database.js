@@ -1,7 +1,7 @@
 import { closeSync, openSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { boundedTime, digest, GENESIS, requireThat } from '../contract/value.js';
-import { APPLICATION, SCHEMA, VERSION } from './schema.js';
+import { APPLICATION, MIGRATIONS, SCHEMA, VERSION } from './schema.js';
 
 function binding(context) {
   const materials = [...context.local.routeKeys].sort(([left], [right]) => left < right ? -1 : 1);
@@ -42,9 +42,22 @@ export function initializeDatabase(path, context, now) {
 export function openDatabase(path, context) {
   const db = connect(path);
   try {
-    requireThat(db.prepare('PRAGMA application_id').get().application_id === APPLICATION &&
-      db.prepare('PRAGMA user_version').get().user_version === VERSION,
-    'database-version', 'Database is not a supported station ledger');
+    requireThat(db.prepare('PRAGMA application_id').get().application_id === APPLICATION,
+      'database-version', 'Database is not a supported station ledger');
+    let version = db.prepare('PRAGMA user_version').get().user_version;
+    while (MIGRATIONS.has(version)) {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        db.exec(MIGRATIONS.get(version));
+        version += 1;
+        db.exec(`PRAGMA user_version = ${version}`);
+        db.exec('COMMIT');
+      } catch (error) {
+        if (db.isTransaction) db.exec('ROLLBACK');
+        throw error;
+      }
+    }
+    requireThat(version === VERSION, 'database-version', 'Database is not a supported station ledger');
     const identity = db.prepare('SELECT station, directory, key_binding FROM identity WHERE singleton=1').get();
     requireThat(identity && identity.station === context.local.name && identity.directory === context.trusted.checksum &&
       identity.key_binding === binding(context), 'database-binding', 'Database does not belong to these station credentials and directory');
@@ -76,13 +89,17 @@ export function openDatabase(path, context) {
   }
   return {
     read: action => transaction('BEGIN', action),
+    // `now` may be a function of the query handle, resolved inside the write
+    // transaction (an untrusted-clock station derives its time floor from the
+    // recorded evidence instead of the local clock reading).
     write(now, action) {
-      boundedTime(now, 'decision time');
       return transaction('BEGIN IMMEDIATE', q => {
+        const at = typeof now === 'function' ? now(q) : now;
+        boundedTime(at, 'decision time');
         const clock = q.get('SELECT write_clock FROM identity WHERE singleton=1').write_clock;
-        requireThat(now >= clock, 'clock-regressed', 'Station clock moved backwards since the last recorded operation');
-        const result = action(q);
-        q.run('UPDATE identity SET write_clock=? WHERE singleton=1', now);
+        requireThat(at >= clock, 'clock-regressed', 'Station clock moved backwards since the last recorded operation');
+        const result = action(q, at);
+        q.run('UPDATE identity SET write_clock=? WHERE singleton=1', at);
         return result;
       });
     },

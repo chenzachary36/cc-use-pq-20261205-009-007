@@ -14,7 +14,11 @@ function generateStation(name) {
 }
 
 function provision(topology) {
-  shape(topology, ['version', 'network', 'stations', 'routes'], 'provisioning topology');
+  const fields = ['version', 'network', 'stations', 'routes'];
+  if (topology !== null && typeof topology === 'object' && Object.hasOwn(topology, 'timeAuthorities')) {
+    fields.push('timeAuthorities');
+  }
+  shape(topology, fields, 'provisioning topology');
   const names = unique(list(topology.stations, 'station names', 2, 128)
     .map(name => identifier(name, 'station')), name => name, 'station names');
   const stations = names.map(generateStation);

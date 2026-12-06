@@ -93,8 +93,12 @@ export function parse(raw, label, maximum) {
   }
 }
 
+// The end of representable time doubles as the "unbounded" upper bound of a
+// time range recorded while the station clock is untrusted and no proof exists.
+export const UNBOUNDED_TIME = 8_640_000_000_000_000;
+
 export function boundedTime(value, label) {
-  return int(value, label, 0, 8_640_000_000_000_000);
+  return int(value, label, 0, UNBOUNDED_TIME);
 }
 
 export const GENESIS = '0'.repeat(64);

@@ -9,7 +9,7 @@ const OPTIONS = {
   db: { type: 'string' }, directory: { type: 'string' }, credentials: { type: 'string' },
   input: { type: 'string' }, output: { type: 'string' }, route: { type: 'string' }, sequence: { type: 'string' },
   after: { type: 'string' }, limit: { type: 'string' }, reference: { type: 'string' },
-  revision: { type: 'string' }, head: { type: 'string' },
+  revision: { type: 'string' }, head: { type: 'string' }, 'untrusted-clock': { type: 'boolean' },
 };
 const COMMON = ['db', 'directory', 'credentials'];
 
@@ -54,6 +54,7 @@ const COMMANDS = {
   queue: { needed: ['route'], extra: ['after', 'limit'], fn: (api, args) => api.queue(args.route,
     count(args.after, 'after', 0), count(args.limit, 'limit', 32)) },
   receive: { needed: ['input'], fn: (api, args) => api.receive(readDocument(args.input, 'envelopes')) },
+  attest: { needed: ['input'], fn: (api, args) => api.attest(readDocument(args.input, 'time proof')) },
   confirmations: { needed: ['route'], extra: ['after', 'limit'], fn: (api, args) => api.confirmations(args.route,
     count(args.after, 'after', 0), count(args.limit, 'limit', 32)) },
   confirm: { needed: ['input'], fn: (api, args) => api.confirm(readDocument(args.input, 'confirmations')) },
@@ -90,7 +91,7 @@ function commandLine(raw) {
   const { values } = parseArgs({ args, options: OPTIONS, strict: true });
   const required = [...COMMON, ...(operation.needed ?? [])];
   for (const option of required) requireThat(values[option], 'argument', `--${option} is required`);
-  const permitted = new Set([...required, ...(operation.extra ?? [])]);
+  const permitted = new Set([...required, ...(operation.extra ?? []), 'untrusted-clock']);
   for (const option of Object.keys(values)) requireThat(permitted.has(option), 'argument', `--${option} is not valid for ${command}`);
   const directory = readDocument(values.directory, 'office directory');
   const credentials = readDocument(values.credentials, 'station credentials', true);
@@ -98,7 +99,7 @@ function commandLine(raw) {
     process.stdout.write(transferText(operation.fn(values.db, directory, credentials)));
     return;
   }
-  const api = station(values.db, directory, credentials);
+  const api = station(values.db, directory, credentials, Date.now, { untrustedClock: values['untrusted-clock'] === true });
   try {
     process.stdout.write(transferText(operation.fn(api, values)));
   } finally {

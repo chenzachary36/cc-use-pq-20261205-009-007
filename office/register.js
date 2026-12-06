@@ -19,8 +19,14 @@ function checkedNotice(row) {
   return entry;
 }
 
-export function readyNotice(context, item, now) {
-  if (now >= item.header.expiresAt) return { outcome: 'expired' };
+// The decision window [lo, hi] is the time range the current evidence supports.
+// A delivery is only decidable when the window settles the expiry completely:
+// entirely before it (regular disposition) or entirely at/after it (expired).
+// A window straddling the expiry defers the position; it is never treated as
+// still valid by widening any tolerance.
+export function readyNotice(context, item, window) {
+  if (window.lo >= item.header.expiresAt) return { outcome: 'expired' };
+  if (window.hi >= item.header.expiresAt) return { deferred: true };
   let entry;
   try {
     entry = unsealNotice(context, item);
@@ -33,9 +39,10 @@ export function readyNotice(context, item, now) {
   return { entry };
 }
 
-export function register(q, context, item, now) {
-  const inspected = readyNotice(context, item, now);
-  if (!inspected.entry) return inspected.outcome;
+export function register(q, context, item, window) {
+  const inspected = readyNotice(context, item, window);
+  if (inspected.deferred) return { deferred: true };
+  if (!inspected.entry) return { outcome: inspected.outcome };
   const { entry } = inspected;
   const previous = previousNotice(q, item.route.name, entry.reference);
   if (previous) checkedNotice(previous);
@@ -46,7 +53,7 @@ export function register(q, context, item, now) {
     q.run('INSERT INTO notices VALUES (?,?,?,?,?,?,?,?,?,?)', item.route.name, entry.reference, entry.revision,
       entry.kind, entry.classification, entry.round, entry.observedAt, resolved.checksum, serialize(entry), item.header.sequence);
   }
-  return resolved.code;
+  return { outcome: resolved.code };
 }
 
 export function inspectNotice(q, route, rawReference, rawRevision = null) {
